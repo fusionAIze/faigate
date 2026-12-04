@@ -510,6 +510,13 @@ def _sanitize_header_value(value: Any, *, max_chars: int | None = None) -> str:
     return cleaned
 
 
+def _header_safe(value: Any) -> str:
+    """Return a latin-1/ASCII-safe header value (HTTP headers cannot carry arbitrary Unicode)."""
+    text = str(value if value is not None else "").replace("\u2192", "->")
+    text = "".join(ch if ch.isprintable() or ch == " " else "?" for ch in text)
+    return text.encode("ascii", "replace").decode("ascii")
+
+
 def _sanitize_token(value: Any, *, default: str, max_chars: int | None = None) -> str:
     """Normalize one token-like value for metrics, tracing, and policy surfaces."""
     cleaned = _sanitize_header_value(value, max_chars=max_chars).lower()
@@ -2386,7 +2393,7 @@ async def _execute_chat_completion_body(
                 record_on_finish=record_on_finish,
             )
         except ProviderError as e:
-            _adaptive_state.record_failure(provider_name, error=e.detail[:500])
+            _adaptive_state.record_failure(provider_name, error=e.detail[:500], status=e.status)
             breaker.record_failure(error=e.detail[:500])
             classify_issue = getattr(provider, "classify_runtime_issue", None)
             if callable(classify_issue):
@@ -4336,13 +4343,13 @@ async def image_generations(request: Request):
             if resolved_shortcut:
                 resp.headers["X-faigate-Shortcut"] = resolved_shortcut
             resp.headers["X-faigate-Layer"] = decision.layer
-            resp.headers["X-faigate-Rule"] = decision.rule_name
+            resp.headers["X-faigate-Rule"] = _header_safe(decision.rule_name)
             resp.headers["X-faigate-Hooks"] = ",".join(hook_state.applied_hooks)
             resp.headers["X-faigate-Hook-Errors"] = str(len(hook_state.errors))
             resp.headers["x-faigate-trace-id"] = trace_id or str(uuid.uuid4())
             return resp
         except ProviderError as exc:
-            _adaptive_state.record_failure(provider_name, error=exc.detail[:500])
+            _adaptive_state.record_failure(provider_name, error=exc.detail[:500], status=exc.status)
             errors.append(_serialize_provider_attempt_error(provider_name, exc))
             logger.warning(
                 "Image provider %s failed: %s, trying next...",
@@ -4486,13 +4493,13 @@ async def image_edits(request: Request):
             if resolved_shortcut:
                 resp.headers["X-faigate-Shortcut"] = resolved_shortcut
             resp.headers["X-faigate-Layer"] = decision.layer
-            resp.headers["X-faigate-Rule"] = decision.rule_name
+            resp.headers["X-faigate-Rule"] = _header_safe(decision.rule_name)
             resp.headers["X-faigate-Hooks"] = ",".join(hook_state.applied_hooks)
             resp.headers["X-faigate-Hook-Errors"] = str(len(hook_state.errors))
             resp.headers["x-faigate-trace-id"] = trace_id or str(uuid.uuid4())
             return resp
         except ProviderError as exc:
-            _adaptive_state.record_failure(provider_name, error=exc.detail[:500])
+            _adaptive_state.record_failure(provider_name, error=exc.detail[:500], status=exc.status)
             errors.append(_serialize_provider_attempt_error(provider_name, exc))
             logger.warning(
                 "Image editing provider %s failed: %s, trying next...",
@@ -5864,7 +5871,7 @@ async def chat_completions(request: Request):
     if execution.resolved_shortcut:
         resp.headers["X-faigate-Shortcut"] = execution.resolved_shortcut
     resp.headers["X-faigate-Layer"] = execution.decision.layer
-    resp.headers["X-faigate-Rule"] = execution.decision.rule_name
+    resp.headers["X-faigate-Rule"] = _header_safe(execution.decision.rule_name)
     resp.headers["X-faigate-Hooks"] = ",".join(execution.hook_state.applied_hooks)
     resp.headers["X-faigate-Hook-Errors"] = str(len(execution.hook_state.errors))
     resp.headers["x-faigate-trace-id"] = execution.trace_id or str(uuid.uuid4())
@@ -5951,7 +5958,7 @@ async def anthropic_messages(request: Request):
                 "X-faigate-Provider": execution.provider_name,
                 "X-faigate-Profile": execution.client_profile,
                 "X-faigate-Layer": execution.decision.layer,
-                "X-faigate-Rule": execution.decision.rule_name,
+                "X-faigate-Rule": _header_safe(execution.decision.rule_name),
                 "X-faigate-Hooks": ",".join(execution.hook_state.applied_hooks),
                 "X-faigate-Hook-Errors": str(len(execution.hook_state.errors)),
                 "x-faigate-trace-id": execution.trace_id or str(uuid.uuid4()),
@@ -5977,7 +5984,7 @@ async def anthropic_messages(request: Request):
     response.headers["X-faigate-Provider"] = execution.provider_name
     response.headers["X-faigate-Profile"] = execution.client_profile
     response.headers["X-faigate-Layer"] = execution.decision.layer
-    response.headers["X-faigate-Rule"] = execution.decision.rule_name
+    response.headers["X-faigate-Rule"] = _header_safe(execution.decision.rule_name)
     response.headers["X-faigate-Hooks"] = ",".join(execution.hook_state.applied_hooks)
     response.headers["X-faigate-Hook-Errors"] = str(len(execution.hook_state.errors))
     response.headers["x-faigate-trace-id"] = execution.trace_id or str(uuid.uuid4())

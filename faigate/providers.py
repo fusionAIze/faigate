@@ -55,6 +55,10 @@ def _detect_codex_chatgpt_plan_tier() -> str:
     return plan
 
 
+_CLAUDE_5X_MODEL_RE = re.compile(r"^claude-.*-5-")
+_SAMPLING_PARAMS = ("temperature", "top_p", "top_k")
+
+
 def classify_runtime_issue(
     *,
     status: int,
@@ -198,6 +202,7 @@ class ProviderBackend:
         self.lane = dict(cfg.get("lane", {}))
         self.default_extra_body = dict(cfg.get("extra_body", {}) or {})
         self.default_extra_headers = dict(cfg.get("extra_headers", {}) or {})
+        self.omit_sampling_params = self._resolve_omit_sampling_params(cfg)
         self.transport = {
             **get_provider_transport_binding(
                 name,
@@ -1253,6 +1258,21 @@ class ProviderBackend:
             self.health.record_failure(f"Connection error: {e}")
             raise ProviderError(self.name, 0, f"Connection error: {e}") from e
 
+    @staticmethod
+    def _resolve_omit_sampling_params(cfg: dict) -> bool:
+        """Decide whether sampling params (temperature, top_p, top_k) are dropped.
+
+        An explicit ``omit_sampling_params`` boolean on the provider wins.
+        Otherwise it defaults to True for ``backend: anthropic-compat`` models
+        matching ``claude-*-5-*``, which reject ``temperature`` with HTTP 400.
+        """
+        explicit = cfg.get("omit_sampling_params")
+        if isinstance(explicit, bool):
+            return explicit
+        if cfg.get("backend") != "anthropic-compat":
+            return False
+        return bool(_CLAUDE_5X_MODEL_RE.match(str(cfg.get("model", "")).lower()))
+
     # ── OpenAI-compatible completion ───────────────────────────
 
     async def complete(
@@ -1370,6 +1390,9 @@ class ProviderBackend:
             body.update(self.default_extra_body)
         if extra_body:
             body.update(extra_body)
+        if self.omit_sampling_params:
+            for key in _SAMPLING_PARAMS:
+                body.pop(key, None)
 
         headers = self._authorization_headers(content_type="application/json")
         url = self._transport_url(self._transport_path("chat_path", "/chat/completions"))

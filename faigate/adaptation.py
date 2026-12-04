@@ -22,7 +22,14 @@ _SOFT_DEGRADE_WINDOWS = {
 _RECOVERY_WINDOW_SECONDS = 300
 
 
-def _issue_type_from_error(error: str) -> str:
+# Client errors that describe the request, not the provider. They fail over for
+# the current request but must not put the provider into cooldown.
+_REQUEST_ERROR_STATUSES = frozenset({400, 405, 409, 410, 413, 415, 422})
+
+
+def _issue_type_from_error(error: str, status: int | None = None) -> str:
+    if status in _REQUEST_ERROR_STATUSES:
+        return "request-rejected"
     lowered = str(error or "").lower()
     if any(token in lowered for token in ("quota", "insufficient_quota", "billing hard limit")):
         return "quota-exhausted"
@@ -101,11 +108,11 @@ class RoutePressure:
                 self._latencies = self._latencies[-20:]
             self.avg_latency_ms = sum(self._latencies) / len(self._latencies)
 
-    def record_failure(self, error: str) -> None:
+    def record_failure(self, error: str, status: int | None = None) -> None:
         self.consecutive_failures += 1
         self.last_issue_at = time.time()
         self.last_issue_detail = str(error or "")
-        self.last_issue_type = _issue_type_from_error(error)
+        self.last_issue_type = _issue_type_from_error(error, status)
 
     def penalty(self) -> int:
         penalty = min(self.consecutive_failures * 4, 20)
@@ -235,8 +242,8 @@ class AdaptiveRouteState:
     def record_success(self, provider_name: str, *, latency_ms: float = 0.0) -> None:
         self._route(provider_name).record_success(latency_ms)
 
-    def record_failure(self, provider_name: str, *, error: str) -> None:
-        self._route(provider_name).record_failure(error)
+    def record_failure(self, provider_name: str, *, error: str, status: int | None = None) -> None:
+        self._route(provider_name).record_failure(error, status)
 
     def snapshot(self) -> dict[str, dict[str, Any]]:
         return {name: route.to_dict() for name, route in self._routes.items()}
