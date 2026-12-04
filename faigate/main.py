@@ -89,6 +89,7 @@ from .provider_catalog_refresh import (
 )
 from .provider_catalog_store import ProviderCatalogStore
 from .provider_sources import list_provider_sources
+from .log_redaction import install_secret_redaction
 from .providers import ProviderBackend, ProviderError, classify_runtime_issue, create_provider_backend
 from .reachability import (
     addressability_coverage_holds,
@@ -2836,6 +2837,7 @@ async def lifespan(app: FastAPI):
         format="%(asctime)s [%(name)s] %(levelname)s %(message)s",
         datefmt="%H:%M:%S",
     )
+    install_secret_redaction()
 
     _config = load_config()
     _router = Router(_config)

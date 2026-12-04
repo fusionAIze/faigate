@@ -1,5 +1,14 @@
 # fusionAIze Gate Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Claude 5.x models rejected every request that carried `temperature`.** Anthropic answers HTTP 400 for the 5.x models, so requests with a sampling value failed. Providers now accept an `omit_sampling_params` boolean that drops `temperature`, `top_p` and `top_k` from the upstream body. It defaults to on for `backend: anthropic-compat` models matching `claude-*-5-*`, and to off everywhere else; an explicit value always wins.
+- **A rejected request no longer puts a provider into cooldown.** A 400 `invalid_request_error` was classified as `model-unavailable` because its text mentioned "model", which diverted all traffic from that provider for fifteen minutes. Request errors (400, 405, 409, 410, 413, 415, 422) now fail over for the current request without a cooldown; 401/403, 404, 429, 5xx and timeouts behave as before.
+- **A fallback rule name crashed the response.** Rule names such as `static/explicit-anthropic-sonnet→fallback` contain a character HTTP headers cannot carry, which raised `UnicodeEncodeError` and surfaced as HTTP 500. The `X-faigate-Rule` header is now rewritten to ASCII (`->`).
+- **API keys in URL query strings no longer reach the logs.** httpx logs full request URLs, and the Gemini provider carries its key as `?key=`. Credential query parameters (`key`, `api_key`, `token`, `access_token` and similar) are now redacted in log output.
+
 ## v2.10.4 - 2026-11-18
 
 ### Changed
