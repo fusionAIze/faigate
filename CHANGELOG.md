@@ -5,11 +5,12 @@
 ### Fixed
 
 - **The provider catalog report no longer fails on an entry without a review date.** A catalog entry that carries only facts (discovery, notes, pricing) made `/api/provider-catalog` answer HTTP 500, which silenced every drift and freshness alert. Such an entry is now reported as tracked with a `catalog-unreviewed` notice.
-- **The weekly catalog scrape can evaluate OmniRoute again.** The adapter now installs OmniRoute's own runtime packages from its lockfile (`npm ci --ignore-scripts --omit=dev`) before evaluating its configs; every run since mid-October failed with `Cannot find package 'zod'`.
+- **The weekly catalog scrape can evaluate OmniRoute again.** The adapter now installs OmniRoute's own runtime packages from its lockfile (`npm ci --ignore-scripts --omit=dev`) before evaluating its configs, which the evaluation needs (`Cannot find package 'zod'` before).
 - **The OmniRoute source points at its current repository, `cheaper-inference/OmniRoute`.**
 - **The Homebrew formula now installs the `faigate-models` command.** It was registered in the package but never linked, so catalog status and refresh were unreachable from the shell.
-- **The catalog scrape workflow opens its pull request through the Forgejo API.** The step now posts to the Forgejo REST API with the workflow token instead of calling the GitHub CLI, and fails on a non-2xx response.
-- **Catalog entries without pricing no longer break the scrape serialisation.** The serialize step of the scrape workflow now tolerates entries that carry no pricing data.
+- **The catalog scrape workflow runs through to its pull request step.** The step posts to the Forgejo REST API with the repository secret `SCRAPE_PR_TOKEN` (a real-user token with pull-request write; the automatic workflow token is refused) and fails early with a clear message when the secret is missing. The pull request body lists every merge conflict.
+- **Catalog entries without pricing stay unpriced in the scrape.** They are written as `null` and read back as no price, instead of becoming a free `0.0` price that would beat real upstream prices. A real zero price for a free model is kept.
+- **Malformed review dates no longer break refresh guidance and lane freshness.** They are treated as unreviewed, like a missing date.
 
 ## v2.10.4 - 2026-11-18
 

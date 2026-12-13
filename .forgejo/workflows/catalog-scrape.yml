@@ -7,15 +7,13 @@
 # how many conflicts the merge recorded.
 #
 # Three hard invariants, each enforced by the pipeline itself:
-#   1. NO direct push to main. The only write is an AGit push to
-#      `refs/for/<default branch>` with topic `scrape/catalog`, which opens (or
-#      updates) a pull request. The workflow token cannot use the pull request
-#      API (HTTP 404), but it can push. A repeated run updates the same PR
-#      through `force-push=true`.
-#   2. The PR always states the changed-model count and the conflict count in
-#      its description. Push options are single-line, so the full conflict list
-#      (field, both values, winning source) is met through the report file
-#      `scrape-report.md`, written into the scrape commit next to the catalog.
+#   1. NO direct push to main. The only writes are a push of the branch
+#      `scrape/catalog` and a pull request opened through the Forgejo REST API
+#      with the repository secret SCRAPE_PR_TOKEN (a real-user token with
+#      pull-request write; the automatic workflow token belongs to a synthetic
+#      user and is refused). Without the secret the PR step fails early.
+#   2. The PR always states the changed-model count and the conflict count,
+#      and its body lists every conflict (field, both values, winning source).
 #   3. A failing foreign source fails the run loudly and leaves the checked-in
 #      merged catalog untouched: fetch -> normalize -> merge -> write all happen
 #      inside ONE python process, and the output file is written only after
@@ -42,7 +40,6 @@ env:
   LITELLM_REGISTRY_URL: "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
   OMNIROUTE_REPO_URL: "https://github.com/cheaper-inference/OmniRoute.git"
   MERGED_CATALOG_PATH: "faigate/assets/metadata/scrape/catalog-merged.json"
-  SCRAPE_REPORT_PATH: "faigate/assets/metadata/scrape/scrape-report.md"
   SCRAPE_BRANCH: "scrape/catalog"
 
 jobs:
@@ -76,7 +73,6 @@ jobs:
           LITELLM_REGISTRY_URL: ${{ env.LITELLM_REGISTRY_URL }}
           OMNIROUTE_CHECKOUT: ${{ runner.temp }}/omniroute
           MERGED_CATALOG_PATH: ${{ env.MERGED_CATALOG_PATH }}
-          SCRAPE_REPORT_PATH: ${{ env.SCRAPE_REPORT_PATH }}
         run: |
           set -euo pipefail
           # The scrape is atomic: fetch -> normalize -> merge -> compute stats ->
@@ -91,10 +87,10 @@ jobs:
 
           import httpx
 
-          from faigate.catalog_sources.base import EntryPricing, NormalizedEntry
           from faigate.catalog_sources.litellm import LiteLLMAdapter
           from faigate.catalog_sources.merge import SourceInput, merge_catalogs
           from faigate.catalog_sources.omniroute import OmniRouteAdapter
+          from faigate.catalog_sources.scrape_io import read_overlay, serialize_entry
 
           omniroute_checkout, merged_catalog_path, summary_path = sys.argv[1:4]
           litellm_registry_url = os.environ["LITELLM_REGISTRY_URL"]
@@ -121,23 +117,9 @@ jobs:
           overlay_path = Path(merged_catalog_path)
           overlay_entries = []
           if overlay_path.exists():
-              raw = json.loads(overlay_path.read_text(encoding="utf-8"))
-              for item in raw.get("entries", []):
-                  pricing_raw = item.get("pricing") or {}
-                  overlay_entries.append(
-                      NormalizedEntry(
-                          provider_id=item["provider_id"],
-                          model_id=item["model_id"],
-                          display_name=item.get("display_name"),
-                          context_window=item.get("context_window"),
-                          max_input_tokens=item.get("max_input_tokens"),
-                          max_output_tokens=item.get("max_output_tokens"),
-                          pricing=EntryPricing.from_mapping(pricing_raw),
-                          modalities=list(item.get("modalities") or []),
-                          capabilities=list(item.get("capabilities") or []),
-                          source_url=item.get("source_url"),
-                      )
-                  )
+              overlay_entries = read_overlay(
+                  json.loads(overlay_path.read_text(encoding="utf-8"))
+              )
 
           result = merge_catalogs(
               [
@@ -147,27 +129,7 @@ jobs:
               ]
           )
 
-          def serialize(entry):
-              return {
-                  "provider_id": entry.provider_id,
-                  "model_id": entry.model_id,
-                  "display_name": entry.display_name,
-                  "context_window": entry.context_window,
-                  "max_input_tokens": entry.max_input_tokens,
-                  "max_output_tokens": entry.max_output_tokens,
-                  "pricing": (
-                      None
-                      if entry.pricing is None
-                      else {
-                          "input": entry.pricing.input,
-                          "output": entry.pricing.output,
-                          "cache_read": entry.pricing.cache_read,
-                      }
-                  ),
-                  "modalities": list(entry.modalities),
-                  "capabilities": list(entry.capabilities),
-                  "source_url": entry.source_url,
-              }
+          serialize = serialize_entry
 
           new_entries = [serialize(e) for e in result.entries]
           old_by_key = {
@@ -214,31 +176,6 @@ jobs:
               encoding="utf-8",
           )
 
-          # Report file carried by the scrape commit: the PR description is a
-          # single line, so the full conflict list lives here.
-          report = [
-              "# Catalog scrape report",
-              "",
-              f"- changed_models: {len(changed)}",
-              f"- total_models: {len(new_entries)}",
-              f"- conflicts: {len(conflicts)}",
-              "",
-              "## Conflicts",
-              "",
-          ]
-          if not conflicts:
-              report.append("No conflicts recorded.")
-          for c in conflicts:
-              report.append(
-                  f"- `{c['provider_id']}/{c['model_id']}` field **{c['field']}**: "
-                  f"winner={c['winner_source']} ({c['winner_value']}) vs "
-                  f"loser={c['loser_source']} ({c['loser_value']})"
-              )
-          report.extend(["", "## Changed models", ""])
-          report.extend(f"- {key}" for key in summary["changed_models"])
-          report_path = Path(os.environ["SCRAPE_REPORT_PATH"])
-          report_path.parent.mkdir(parents=True, exist_ok=True)
-          report_path.write_text("\n".join(report) + "\n", encoding="utf-8")
           print(f"changed_models={len(changed)} total_models={len(new_entries)} conflicts={len(conflicts)}")
           PY
 
@@ -252,7 +189,7 @@ jobs:
           set -euo pipefail
           branch="$SCRAPE_BRANCH"
           git checkout -b "$branch"
-          git add "$MERGED_CATALOG_PATH" "$SCRAPE_REPORT_PATH"
+          git add "$MERGED_CATALOG_PATH"
           if git diff --cached --quiet; then
             echo "no changes to the merged catalog; nothing to commit"
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
@@ -263,42 +200,67 @@ jobs:
           git commit -m "chore(catalog): refresh merged model catalog from foreign sources"
           echo "has_changes=true" >> "$GITHUB_OUTPUT"
 
-      - name: Open or update pull request by AGit push
+      - name: Open pull request through the Forgejo API
         if: ${{ steps.commit.outputs.has_changes == 'true' }}
         env:
+          SCRAPE_PR_TOKEN: ${{ secrets.SCRAPE_PR_TOKEN }}
+          API_URL: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}/pulls
           EVENT_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
 
-          # Base branch = the repository default branch. No API call: the pull
-          # request and repository APIs are refused for the workflow token.
-          default_branch="${EVENT_DEFAULT_BRANCH:-}"
-          if [ -z "$default_branch" ]; then
-            default_branch="$(git ls-remote --symref origin HEAD | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p')"
-          fi
-          if [ -z "$default_branch" ]; then
-            echo "cannot determine the default branch" >&2
+          if [ -z "${SCRAPE_PR_TOKEN:-}" ]; then
+            echo "The repository secret SCRAPE_PR_TOKEN is empty or missing: a token of a real user with pull-request write permission is required to open the scrape pull request (the automatic workflow token belongs to a synthetic user and is refused by the Forgejo API)." >&2
             exit 1
           fi
 
-          description="$(python3 - "$RUNNER_TEMP/scrape-summary.json" "$SCRAPE_REPORT_PATH" <<'PY'
+          default_branch="${EVENT_DEFAULT_BRANCH:-main}"
+
+          # The scrape branch is pushed with the checkout credentials.
+          git push --force origin "$SCRAPE_BRANCH"
+
+          python3 - "$RUNNER_TEMP/scrape-summary.json" "$RUNNER_TEMP/pr-body.json" "$SCRAPE_BRANCH" "$default_branch" <<'PY'
           import json
           import sys
 
           summary = json.load(open(sys.argv[1]))
-          print(
-              f"changed_models={summary['changed_count']} "
-              f"total_models={summary['total_models']} "
-              f"conflicts={len(summary['conflicts'])}; "
-              f"full conflict list in {sys.argv[2]}"
-          )
+          conflicts = summary["conflicts"]
+          lines = [
+              "Automated refresh of the merged model catalog from the foreign sources.",
+              "",
+              f"- changed models: {summary['changed_count']}",
+              f"- total models: {summary['total_models']}",
+              f"- conflicts: {len(conflicts)}",
+              "",
+              "## Conflicts",
+              "",
+          ]
+          if not conflicts:
+              lines.append("No conflicts recorded.")
+          for c in conflicts:
+              lines.append(
+                  f"- `{c['provider_id']}/{c['model_id']}` field **{c['field']}**: "
+                  f"winner={c['winner_source']} ({c['winner_value']}) vs "
+                  f"loser={c['loser_source']} ({c['loser_value']})"
+              )
+          body = {
+              "title": "catalog: refresh merged model catalog from foreign sources",
+              "head": sys.argv[3],
+              "base": sys.argv[4],
+              "body": "\n".join(lines),
+          }
+          json.dump(body, open(sys.argv[2], "w"))
           PY
-          )"
 
-          # AGit: the same topic updates the open PR; force-push=true allows the
-          # rewritten history of a repeated weekly run. The token is never printed.
-          git push origin "HEAD:refs/for/${default_branch}" \
-            -o topic="$SCRAPE_BRANCH" \
-            -o force-push=true \
-            -o title="catalog: refresh merged model catalog from foreign sources" \
-            -o description="$description"
+          # The token travels only in the request header and is never printed.
+          status="$(curl -sS -o "$RUNNER_TEMP/pr-response.json" -w '%{http_code}' \
+            -X POST "$API_URL" \
+            -H "Authorization: token ${SCRAPE_PR_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data @"$RUNNER_TEMP/pr-body.json")"
+          if [ "${status}" -lt 200 ] || [ "${status}" -ge 300 ]; then
+            echo "Forgejo pull request API answered HTTP ${status}:" >&2
+            cat "$RUNNER_TEMP/pr-response.json" >&2
+            exit 1
+          fi
+          echo "pull request opened (HTTP ${status})"

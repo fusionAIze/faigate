@@ -1642,7 +1642,13 @@ _PROVIDER_LANE_BINDINGS: dict[str, dict[str, Any]] = {
 
 def _freshness_state_from_review(last_reviewed: str) -> dict[str, Any]:
     reviewed = str(last_reviewed or "").strip()
-    if not reviewed:
+    reviewed_on = None
+    if reviewed:
+        try:
+            reviewed_on = date.fromisoformat(reviewed)
+        except ValueError:
+            reviewed_on = None
+    if reviewed_on is None:
         return {
             "last_reviewed": "",
             "review_age_days": -1,
@@ -1650,7 +1656,6 @@ def _freshness_state_from_review(last_reviewed: str) -> dict[str, Any]:
             "freshness_hint": "review date not recorded",
         }
 
-    reviewed_on = date.fromisoformat(reviewed)
     age_days = max(0, (date.today() - reviewed_on).days)
     if age_days <= 7:
         status = "fresh"

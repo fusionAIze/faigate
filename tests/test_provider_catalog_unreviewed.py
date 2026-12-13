@@ -49,3 +49,15 @@ def test_entry_with_malformed_last_reviewed_is_reported_not_fatal(tmp_path: Path
 
     assert report["items"][0]["catalog_age_days"] is None
     assert "catalog-unreviewed" in [a["code"] for a in report["alerts"]]
+
+
+def test_refresh_state_treats_malformed_last_reviewed_as_unknown():
+    assert pc._refresh_state_from_review("<missing>") == ("unknown", -1)
+
+
+def test_lane_freshness_treats_malformed_last_reviewed_as_unreviewed():
+    from faigate.lane_registry import _freshness_state_from_review
+
+    state = _freshness_state_from_review("<missing>")
+    assert state["freshness_status"] == "unknown"
+    assert state["review_age_days"] == -1

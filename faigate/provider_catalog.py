@@ -1624,7 +1624,10 @@ def _refresh_state_from_review(last_reviewed: str) -> tuple[str, int]:
     reviewed = str(last_reviewed or "").strip()
     if not reviewed:
         return "unknown", -1
-    reviewed_on = date.fromisoformat(reviewed)
+    try:
+        reviewed_on = date.fromisoformat(reviewed)
+    except ValueError:
+        return "unknown", -1
     age_days = max(0, (date.today() - reviewed_on).days)
     if age_days <= 7:
         return "fresh", age_days
