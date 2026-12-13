@@ -1,7 +1,7 @@
 # catalog-scrape.yml — scraping pipeline for the merged model catalog.
 #
 # Fetches the foreign model sources (LiteLLM's registry, OmniRoute's TS configs),
-# normalizes them through the catalog source adapters, merges them with the
+# normalizes them with the catalog source adapters, merges them with the
 # operator-curated overlay by fixed precedence, and opens a PR carrying the new
 # merged catalog plus a description that states how many models changed and
 # every conflict the merge recorded.
@@ -230,15 +230,25 @@ jobs:
       - name: Open pull request with changed-model count and conflicts
         if: ${{ steps.commit.outputs.has_changes == 'true' }}
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          FORGEJO_API_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 - "$RUNNER_TEMP/scrape-summary.json" "$RUNNER_TEMP/pr-body.md" <<'PY'
+          api="${{ github.server_url }}/api/v1/repos/${{ github.repository }}"
+
+          # Base branch = the repository default branch, read from the Forgejo API.
+          curl --silent --show-error --fail \
+            --header "Authorization: token ${FORGEJO_API_TOKEN}" \
+            --header "Accept: application/json" \
+            --output "$RUNNER_TEMP/repo.json" \
+            "$api"
+          default_branch="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["default_branch"])' "$RUNNER_TEMP/repo.json")"
+
+          python3 - "$RUNNER_TEMP/scrape-summary.json" "$RUNNER_TEMP/pr-payload.json" "$SCRAPE_BRANCH" "$default_branch" <<'PY'
           import json
           import sys
 
           summary, out_path = json.load(open(sys.argv[1])), sys.argv[2]
+          head_branch, base_branch = sys.argv[3], sys.argv[4]
           lines = []
           lines.append("## Changed models")
           lines.append("")
@@ -260,11 +270,28 @@ jobs:
                       f"winner={c['winner_source']} ({c['winner_value']}) vs "
                       f"loser={c['loser_source']} ({c['loser_value']})"
                   )
-          open(out_path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+          payload = {
+              "title": "catalog: refresh merged model catalog from foreign sources",
+              "body": "\n".join(lines) + "\n",
+              "head": head_branch,
+              "base": base_branch,
+          }
+          open(out_path, "w", encoding="utf-8").write(json.dumps(payload))
           PY
 
-          gh pr create \
-            --base "${{ github.event.repository.default_branch }}" \
-            --head "$SCRAPE_BRANCH" \
-            --title "catalog: refresh merged model catalog from foreign sources" \
-            --body-file "$RUNNER_TEMP/pr-body.md"
+          # Fail on any non-2xx response, print the response body, never the token.
+          status="$(curl --silent --show-error \
+            --request POST \
+            --header "Authorization: token ${FORGEJO_API_TOKEN}" \
+            --header "Content-Type: application/json" \
+            --header "Accept: application/json" \
+            --data @"$RUNNER_TEMP/pr-payload.json" \
+            --output "$RUNNER_TEMP/pr-response.json" \
+            --write-out '%{http_code}' \
+            "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/pulls")"
+          cat "$RUNNER_TEMP/pr-response.json"
+          echo
+          case "$status" in
+            2??) echo "pull request created (HTTP $status)" ;;
+            *) echo "pull request creation failed (HTTP $status)" >&2; exit 1 ;;
+          esac
