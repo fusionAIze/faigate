@@ -1,6 +1,10 @@
 # fusionAIze Gate Changelog
 
-## Unreleased
+## v2.10.5 - 2026-12-14
+
+### Changed
+
+- The audience gate for release notes is pinned to engine release 3.8.4 (was 3.8.1). The two gate files are byte-identical in both, so no verdict changes.
 
 ### Fixed
 
