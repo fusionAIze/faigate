@@ -1,5 +1,11 @@
 # fusionAIze Gate Changelog
 
+## Unreleased
+
+### Fixed
+
+- **The Homebrew formula installs again without a linkage error.** The reference formula and the packaging notes match the tap, which now removes the unused `watchfiles` wheel before Homebrew rewrites dylib IDs and links the `faigate-models` command. The tap builds and exercises the formula on macOS.
+
 ## v2.10.5 - 2026-12-14
 
 ### Changed

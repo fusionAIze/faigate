@@ -65,22 +65,14 @@ It no longer rewrites a Homebrew formula inside this repo because the tap lives 
 
 ## macOS Packaging Guard
 
-The Homebrew formula in [`fusionAIze/homebrew-tap`](https://github.com/fusionAIze/homebrew-tap) is the canonical install path for macOS workstations. It has one non-obvious hardening requirement that has already been lost (and rediscovered) once:
+The Homebrew formula in [`fusionAIze/homebrew-tap`](https://github.com/fusionAIze/homebrew-tap) is the canonical install path for macOS workstations. Its Python environment is installed from prebuilt wheels (`pip install --prefer-binary`), and Homebrew then rewrites each extension's dylib ID. That step fails when a wheel ships without Mach-O header room, with `Failed changing dylib ID … needs to be relinked, possibly with -headerpad_max_install_names` and `Failed to fix install linkage`. The failure has occurred twice (v1.2.2 and v2.10.5), each time on a different package.
 
-- The pip install in the formula **must** force a source build of `pydantic-core` and `watchfiles` with `-headerpad_max_install_names`. The prebuilt PyPI wheels for these packages are linked upstream without extra Mach-O headerpad space, and Homebrew's post-install `install_name_tool -id` rewrite then fails with `Failed changing dylib ID … Updated load commands do not fit in the header … needs to be relinked, possibly with -headerpad_max_install_names`.
-- This was fixed once in `v1.2.2` ("`pydantic-core` from source with explicit header padding") and re-broken when the tap formula was switched to `pip install --prefer-binary` to avoid the 3–5 minute cargo build during `brew upgrade`. The shorter upgrade was not worth the linkage-audit failure on every install.
-- The known-good shape (mirrored in this repo's `Formula/faigate.rb` as a golden reference) is:
-  ```ruby
-  ENV["PIP_NO_BINARY"] = "pydantic-core,watchfiles"
-  ENV.append "RUSTFLAGS", " -C link-arg=-Wl,-headerpad_max_install_names"
-  ENV.append "LDFLAGS",   " -Wl,-headerpad_max_install_names"
-  depends_on "rust" => :build
-  # NB: no --prefer-binary
-  system libexec/"bin/pip", "install", buildpath
-  ```
-- Do not drop `PIP_NO_BINARY=pydantic-core,watchfiles`, do not add `--prefer-binary`, and do not remove the `rust` build dependency without first verifying that pydantic-core upstream now ships wheels with sufficient headerpad. As of `v2.3.0` they do not.
+- `uvicorn[standard]` pulls `watchfiles`, whose wheel breaks the rewrite. faigate does not import it (it only serves `--reload`), so the formula runs `pip uninstall -y watchfiles` before the linkage step.
+- If another package breaks the step later, prefer removing it when unused, then forcing a source build of that package with `-headerpad_max_install_names`.
+- This repository's `Formula/faigate.rb` is a reference copy of the tap formula. Keep both in step.
+- The tap runs an install-test workflow on macOS (formula changes, after each automated formula update, and weekly). It builds the formula from source, runs the formula test, calls `faigate --version` and `faigate-models --help`, and fails on any linkage error in the install output.
 
-Before announcing any `vX.Y.Z` release, run an end-to-end `brew upgrade fusionaize/tap/faigate` on a fresh macOS arm64 environment and confirm that the install output contains **zero** `Failed changing dylib ID` or `Failed to fix install linkage` lines. Runtime startup succeeding is not enough — those errors signal a broken linkage audit even when `faigate --version` happens to work.
+Runtime startup succeeding is not enough: the linkage errors can appear while `faigate --version` still works.
 
 ## Trust Boundaries
 
