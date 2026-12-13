@@ -148,11 +148,15 @@ jobs:
                   "context_window": entry.context_window,
                   "max_input_tokens": entry.max_input_tokens,
                   "max_output_tokens": entry.max_output_tokens,
-                  "pricing": {
-                      "input": entry.pricing.input,
-                      "output": entry.pricing.output,
-                      "cache_read": entry.pricing.cache_read,
-                  },
+                  "pricing": (
+                      None
+                      if entry.pricing is None
+                      else {
+                          "input": entry.pricing.input,
+                          "output": entry.pricing.output,
+                          "cache_read": entry.pricing.cache_read,
+                      }
+                  ),
                   "modalities": list(entry.modalities),
                   "capabilities": list(entry.capabilities),
                   "source_url": entry.source_url,
