@@ -1,5 +1,12 @@
 # fusionAIze Gate Changelog
 
+## Unreleased
+
+### Fixed
+
+- **The provider catalog report no longer fails on an entry without a review date.** A catalog entry that carries only facts (discovery, notes, pricing) made `/api/provider-catalog` answer HTTP 500, which silenced every drift and freshness alert. Such an entry is now reported as tracked with a `catalog-unreviewed` notice.
+- **The Homebrew formula now installs the `faigate-models` command.** It was registered in the package but never linked, so catalog status and refresh were unreachable from the shell.
+
 ## v2.10.4 - 2026-11-18
 
 ### Changed

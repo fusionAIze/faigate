@@ -1786,8 +1786,13 @@ def _tracked_item(
     recommended_model_raw = catalog_entry.get("recommended_model")
     recommended_model = str(recommended_model_raw) if recommended_model_raw else None
     aliases = list(catalog_entry.get("aliases", []))
-    reviewed_on = date.fromisoformat(catalog_entry["last_reviewed"])
-    age_days = (today - reviewed_on).days
+    # A facts-only entry (discovery/notes/pricing, no review stamp) is tracked but
+    # unreviewed: report it as such instead of failing the whole report.
+    last_reviewed = str(catalog_entry.get("last_reviewed") or "").strip()
+    try:
+        age_days: int | None = (today - date.fromisoformat(last_reviewed)).days if last_reviewed else None
+    except ValueError:
+        age_days = None
     lane = dict(provider.get("lane") or get_provider_lane_binding(provider_name))
     canonical_catalog = get_canonical_model_catalog()
     canonical_entry = canonical_catalog.get(str(lane.get("canonical_model", "")), {})
@@ -1816,7 +1821,7 @@ def _tracked_item(
         "discovery": _build_discovery_metadata(provider_name, catalog_entry),
         "watch_sources": list(catalog_entry.get("watch_sources", [])),
         "notes": catalog_entry.get("notes", ""),
-        "last_reviewed": catalog_entry["last_reviewed"],
+        "last_reviewed": last_reviewed,
         "catalog_age_days": age_days,
         "model_matches_recommendation": (
             None if recommended_model is None else (model == recommended_model or model in aliases)
@@ -1932,7 +1937,18 @@ def build_provider_catalog_report(config: Config) -> dict[str, Any]:
             )
 
         max_age_days = int(check_cfg.get("max_catalog_age_days", 30))
-        if check_cfg.get("enabled") and item["catalog_age_days"] > max_age_days:
+        if check_cfg.get("enabled") and item["catalog_age_days"] is None:
+            alerts.append(
+                _alert(
+                    provider=provider_name,
+                    severity="notice",
+                    code="catalog-unreviewed",
+                    message=(
+                        f"Catalog entry for provider '{provider_name}' has no valid review date."
+                    ),
+                )
+            )
+        elif check_cfg.get("enabled") and item["catalog_age_days"] > max_age_days:
             alerts.append(
                 _alert(
                     provider=provider_name,
@@ -2045,7 +2061,7 @@ def build_provider_catalog_report(config: Config) -> dict[str, Any]:
                 1
                 for item in items
                 if item.get("status") == "tracked"
-                and item.get("catalog_age_days", 0) > int(check_cfg.get("max_catalog_age_days", 30))  # noqa: E501
+                and (item.get("catalog_age_days") or 0) > int(check_cfg.get("max_catalog_age_days", 30))  # noqa: E501
             ),
             "total_items": tracked,
         },

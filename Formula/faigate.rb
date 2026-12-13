@@ -75,6 +75,12 @@ class Faigate < Formula
       exec "#{libexec}/bin/faigate-stats" "$@"
     SH
 
+    (bin/"faigate-models").write <<~SH
+      #!/bin/bash
+      set -euo pipefail
+      exec "#{libexec}/bin/faigate-models" "$@"
+    SH
+
     %w[
       faigate-menu
       faigate-dashboard
