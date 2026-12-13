@@ -252,12 +252,17 @@ jobs:
           json.dump(body, open(sys.argv[2], "w"))
           PY
 
-          # The token travels only in the request header and is never printed.
-          status="$(curl -sS -o "$RUNNER_TEMP/pr-response.json" -w '%{http_code}' \
+          # The token never appears on a command line: the Authorization header is
+          # built from the environment by the printf builtin and read by curl from
+          # stdin (--config -). Nothing is written to disk; do not enable `set -x`.
+          status="$(printf 'header = "Authorization: token %s"\n' "$SCRAPE_PR_TOKEN" | curl -sS --config - -o "$RUNNER_TEMP/pr-response.json" -w '%{http_code}' \
             -X POST "$API_URL" \
-            -H "Authorization: token ${SCRAPE_PR_TOKEN}" \
             -H "Content-Type: application/json" \
             --data @"$RUNNER_TEMP/pr-body.json")"
+          if [ "${status}" = "409" ] || [ "${status}" = "422" ]; then
+            echo "A pull request for ${SCRAPE_BRANCH} already exists (HTTP ${status}); the branch push above has updated it."
+            exit 0
+          fi
           if [ "${status}" -lt 200 ] || [ "${status}" -ge 300 ]; then
             echo "Forgejo pull request API answered HTTP ${status}:" >&2
             cat "$RUNNER_TEMP/pr-response.json" >&2
