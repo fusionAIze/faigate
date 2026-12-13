@@ -354,17 +354,17 @@ def _big_omniroute_payload(count: int = 120) -> dict[str, Any]:
 def test_omniroute_repo_url_is_hardwired() -> None:
     from faigate.catalog_sources.omniroute import OMNIROUTE_REPO_URL
 
-    assert OMNIROUTE_REPO_URL == "https://github.com/diegosouzapw/OmniRoute.git"
+    assert OMNIROUTE_REPO_URL == "https://github.com/cheaper-inference/OmniRoute.git"
 
 
 def test_omniroute_repo_url_rejects_fork() -> None:
     from faigate.catalog_sources.omniroute import OMNIROUTE_REPO_URL
 
     # A fork (or lookalike) must not silently become the source. Any string
-    # that is not the canonical diegosouzapw URL is a fork mix-up.
+    # that is not the canonical cheaper-inference URL is a fork mix-up.
     assert OMNIROUTE_REPO_URL != "https://github.com/someone-else/OmniRoute.git"
-    assert OMNIROUTE_REPO_URL != "https://github.com/diegosouzapw/omni-Route.git"
-    assert "diegosouzapw/OmniRoute" in OMNIROUTE_REPO_URL
+    assert OMNIROUTE_REPO_URL != "https://github.com/cheaper-inference/omni-Route.git"
+    assert "cheaper-inference/OmniRoute" in OMNIROUTE_REPO_URL
 
 
 def test_omniroute_normalizes_at_least_100_providers() -> None:
@@ -626,3 +626,55 @@ def test_omniroute_normalize_returns_empty_for_non_dict() -> None:
 
     assert OmniRouteAdapter().normalize("not a dict") == []
     assert OmniRouteAdapter().normalize(None) == []
+
+
+def test_omniroute_dependencies_install_from_lockfile_without_scripts() -> None:
+    from faigate.catalog_sources.omniroute import _install_checkout_dependencies
+
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "package-lock.json").write_text("{}", encoding="utf-8")
+        with mock.patch(
+            "faigate.catalog_sources.omniroute.subprocess.run",
+            return_value=mock.Mock(returncode=0, stdout="", stderr=""),
+        ) as run:
+            _install_checkout_dependencies(root)
+
+        argv = run.call_args.args[0]
+        assert argv[:2] == ["npm", "ci"]
+        assert "--ignore-scripts" in argv
+        assert "--omit=dev" in argv
+        assert run.call_args.kwargs["cwd"] == str(root)
+
+
+def test_omniroute_dependencies_skip_when_already_installed() -> None:
+    from faigate.catalog_sources.omniroute import _install_checkout_dependencies
+
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "node_modules").mkdir()
+        with mock.patch("faigate.catalog_sources.omniroute.subprocess.run") as run:
+            _install_checkout_dependencies(root)
+        run.assert_not_called()
+
+
+def test_omniroute_dependencies_refuse_without_lockfile() -> None:
+    from faigate.catalog_sources.omniroute import _install_checkout_dependencies
+
+    with TemporaryDirectory() as tmp:
+        with pytest.raises(RuntimeError, match="package-lock.json"):
+            _install_checkout_dependencies(Path(tmp))
+
+
+def test_omniroute_dependency_install_failure_is_loud() -> None:
+    from faigate.catalog_sources.omniroute import _install_checkout_dependencies
+
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "package-lock.json").write_text("{}", encoding="utf-8")
+        with mock.patch(
+            "faigate.catalog_sources.omniroute.subprocess.run",
+            return_value=mock.Mock(returncode=1, stdout="", stderr="boom"),
+        ):
+            with pytest.raises(RuntimeError, match="boom"):
+                _install_checkout_dependencies(root)

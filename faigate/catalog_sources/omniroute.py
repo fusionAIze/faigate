@@ -13,7 +13,14 @@ Node runtime is pinned to OmniRoute's own ``.node-version`` / ``.nvmrc`` rather
 than whatever ``node`` happens to be first on ``PATH``. A runtime whose major
 version does not match that pin is a hard error, not a silent fallback.
 
-The canonical source is **exclusively** ``diegosouzapw/OmniRoute``. Several
+The config modules import OmniRoute's own runtime packages (for example
+``zod``), which ``tsx`` resolves from the checkout's ``node_modules``. Those are
+installed from the checkout's lockfile with ``npm ci --ignore-scripts --omit=dev``
+(no lifecycle scripts run) before the dump is evaluated.
+
+The canonical source is **exclusively** ``cheaper-inference/OmniRoute`` (the
+repository formerly published as ``diegosouzapw/OmniRoute``; GitHub redirects
+the old name). Several
 near-identical forks exist with one or two stars; wiring one by accident
 would silently pull a divergent provider catalog. To make that mistake loud,
 the repository URL is hard-wired as :data:`OMNIROUTE_REPO_URL` and the test
@@ -33,7 +40,7 @@ from faigate.catalog_sources.base import FreeTier, NormalizedEntry
 #: Hard-wired canonical upstream. Do not change without a deliberate,
 #: reviewed decision: several lookalike forks exist and a fork mix-up must
 #: be caught by ``tests/test_catalog_sources.py``, not silently accepted.
-OMNIROUTE_REPO_URL = "https://github.com/diegosouzapw/OmniRoute.git"
+OMNIROUTE_REPO_URL = "https://github.com/cheaper-inference/OmniRoute.git"
 
 #: Node version files, in precedence order, that pin the runtime OmniRoute
 #: itself targets. The first one found in the checkout wins; both pin ``24``.
@@ -341,6 +348,31 @@ def _install_tsx(checkout: Path) -> Path:
     return bin_path
 
 
+def _install_checkout_dependencies(checkout: Path) -> None:
+    """Install the checkout's own runtime packages, script-free, from its lockfile.
+
+    OmniRoute's config modules import packages such as ``zod``; without them the
+    ``tsx`` dump fails with ``ERR_MODULE_NOT_FOUND``. ``npm ci`` installs exactly
+    what ``package-lock.json`` pins, ``--ignore-scripts`` runs no lifecycle
+    script, and ``--omit=dev`` leaves out the build and test toolchain.
+    """
+    if (checkout / "node_modules").is_dir():
+        return
+    if not (checkout / "package-lock.json").is_file():
+        raise RuntimeError(
+            f"OmniRoute checkout {checkout} has no package-lock.json; refusing an unlocked dependency install."
+        )
+    proc = subprocess.run(
+        ["npm", "ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"],
+        cwd=str(checkout),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"Failed to install OmniRoute dependencies: {proc.stderr.strip() or proc.stdout.strip()}")
+
+
 class OmniRouteAdapter:
     """Source adapter for OmniRoute's TypeScript provider configs.
 
@@ -372,6 +404,7 @@ class OmniRouteAdapter:
         checkout_path = Path(checkout)
         _check_node_major(checkout_path)
         tsx_bin = _install_tsx(checkout_path)
+        _install_checkout_dependencies(checkout_path)
 
         dump_path = checkout_path / _DUMP_SCRIPT_RELATIVE
         dump_path.parent.mkdir(parents=True, exist_ok=True)

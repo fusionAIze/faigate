@@ -35,7 +35,7 @@ permissions:
 
 env:
   LITELLM_REGISTRY_URL: "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
-  OMNIROUTE_REPO_URL: "https://github.com/diegosouzapw/OmniRoute.git"
+  OMNIROUTE_REPO_URL: "https://github.com/cheaper-inference/OmniRoute.git"
   MERGED_CATALOG_PATH: "faigate/assets/metadata/scrape/catalog-merged.json"
   SCRAPE_BRANCH: "scrape/catalog"
 

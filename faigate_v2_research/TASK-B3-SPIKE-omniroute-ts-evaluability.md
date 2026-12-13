@@ -3,7 +3,7 @@
 ## 1. Belegte Aussage: JA (einzeln evaluierbar, ohne vollen Build)
 
 Die Provider-/Model-Configs von OmniRoute sind reines TypeScript unter
-`open-sse/config/**` (Repo `diegosouzapw/OmniRoute`). Sie lassen sich ohne
+`open-sse/config/**` (Repo `cheaper-inference/OmniRoute` (früher `diegosouzapw/OmniRoute`)). Sie lassen sich ohne
 vollstaendigen Produktions-Build (`next build`, `esbuild`-Bundle, `dist/`)
 einzeln auswerten — mit `tsx` als Transpile-on-Demand-Loader.
 
@@ -11,7 +11,7 @@ Kommandobeleg (gegen einen sauberen `--depth 1`-Clone ohne `node_modules`,
 ohne `dist/`, keine `npm install`):
 
 ```
-git clone --depth 1 https://github.com/diegosouzapw/OmniRoute.git
+git clone --depth 1 https://github.com/cheaper-inference/OmniRoute.git
 cd OmniRoute
 echo 'import { PROVIDER_MODELS } from "./open-sse/config/providerModels.ts";
 console.log(Object.keys(PROVIDER_MODELS).length);' > _t.ts
