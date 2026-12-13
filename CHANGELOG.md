@@ -8,6 +8,8 @@
 - **The weekly catalog scrape can evaluate OmniRoute again.** The adapter now installs OmniRoute's own runtime packages from its lockfile (`npm ci --ignore-scripts --omit=dev`) before evaluating its configs; every run since mid-October failed with `Cannot find package 'zod'`.
 - **The OmniRoute source points at its current repository, `cheaper-inference/OmniRoute`.**
 - **The Homebrew formula now installs the `faigate-models` command.** It was registered in the package but never linked, so catalog status and refresh were unreachable from the shell.
+- **The catalog scrape workflow opens its pull request through the Forgejo API.** The step now posts to the Forgejo REST API with the workflow token instead of calling the GitHub CLI, and fails on a non-2xx response.
+- **Catalog entries without pricing no longer break the scrape serialisation.** The serialize step of the scrape workflow now tolerates entries that carry no pricing data.
 
 ## v2.10.4 - 2026-11-18
 
