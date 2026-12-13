@@ -1,16 +1,19 @@
 # catalog-scrape.yml — scraping pipeline for the merged model catalog.
 #
 # Fetches the foreign model sources (LiteLLM's registry, OmniRoute's TS configs),
-# normalizes them through the catalog source adapters, merges them with the
+# normalizes them with the catalog source adapters, merges them with the
 # operator-curated overlay by fixed precedence, and opens a PR carrying the new
 # merged catalog plus a description that states how many models changed and
-# every conflict the merge recorded.
+# how many conflicts the merge recorded.
 #
 # Three hard invariants, each enforced by the pipeline itself:
-#   1. NO direct push to main. The only write goes to a `scrape/<date>` branch,
-#      which is then turned into a pull request against the default branch.
-#   2. The PR description always states the changed-model count and the full
-#      conflict list (field, both values, winning source).
+#   1. NO direct push to main. The only writes are a push of the branch
+#      `scrape/catalog` and a pull request opened through the Forgejo REST API
+#      with the repository secret SCRAPE_PR_TOKEN (a real-user token with
+#      pull-request write; the automatic workflow token belongs to a synthetic
+#      user and is refused). Without the secret the PR step fails early.
+#   2. The PR always states the changed-model count and the conflict count,
+#      and its body lists every conflict (field, both values, winning source).
 #   3. A failing foreign source fails the run loudly and leaves the checked-in
 #      merged catalog untouched: fetch -> normalize -> merge -> write all happen
 #      inside ONE python process, and the output file is written only after
@@ -35,7 +38,7 @@ permissions:
 
 env:
   LITELLM_REGISTRY_URL: "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
-  OMNIROUTE_REPO_URL: "https://github.com/diegosouzapw/OmniRoute.git"
+  OMNIROUTE_REPO_URL: "https://github.com/cheaper-inference/OmniRoute.git"
   MERGED_CATALOG_PATH: "faigate/assets/metadata/scrape/catalog-merged.json"
   SCRAPE_BRANCH: "scrape/catalog"
 
@@ -84,10 +87,10 @@ jobs:
 
           import httpx
 
-          from faigate.catalog_sources.base import EntryPricing, NormalizedEntry
           from faigate.catalog_sources.litellm import LiteLLMAdapter
           from faigate.catalog_sources.merge import SourceInput, merge_catalogs
           from faigate.catalog_sources.omniroute import OmniRouteAdapter
+          from faigate.catalog_sources.scrape_io import read_overlay, serialize_entry
 
           omniroute_checkout, merged_catalog_path, summary_path = sys.argv[1:4]
           litellm_registry_url = os.environ["LITELLM_REGISTRY_URL"]
@@ -114,23 +117,9 @@ jobs:
           overlay_path = Path(merged_catalog_path)
           overlay_entries = []
           if overlay_path.exists():
-              raw = json.loads(overlay_path.read_text(encoding="utf-8"))
-              for item in raw.get("entries", []):
-                  pricing_raw = item.get("pricing") or {}
-                  overlay_entries.append(
-                      NormalizedEntry(
-                          provider_id=item["provider_id"],
-                          model_id=item["model_id"],
-                          display_name=item.get("display_name"),
-                          context_window=item.get("context_window"),
-                          max_input_tokens=item.get("max_input_tokens"),
-                          max_output_tokens=item.get("max_output_tokens"),
-                          pricing=EntryPricing.from_mapping(pricing_raw),
-                          modalities=list(item.get("modalities") or []),
-                          capabilities=list(item.get("capabilities") or []),
-                          source_url=item.get("source_url"),
-                      )
-                  )
+              overlay_entries = read_overlay(
+                  json.loads(overlay_path.read_text(encoding="utf-8"))
+              )
 
           result = merge_catalogs(
               [
@@ -140,23 +129,7 @@ jobs:
               ]
           )
 
-          def serialize(entry):
-              return {
-                  "provider_id": entry.provider_id,
-                  "model_id": entry.model_id,
-                  "display_name": entry.display_name,
-                  "context_window": entry.context_window,
-                  "max_input_tokens": entry.max_input_tokens,
-                  "max_output_tokens": entry.max_output_tokens,
-                  "pricing": {
-                      "input": entry.pricing.input,
-                      "output": entry.pricing.output,
-                      "cache_read": entry.pricing.cache_read,
-                  },
-                  "modalities": list(entry.modalities),
-                  "capabilities": list(entry.capabilities),
-                  "source_url": entry.source_url,
-              }
+          serialize = serialize_entry
 
           new_entries = [serialize(e) for e in result.entries]
           old_by_key = {
@@ -202,6 +175,7 @@ jobs:
               json.dumps(summary, indent=2, sort_keys=True, default=str) + "\n",
               encoding="utf-8",
           )
+
           print(f"changed_models={len(changed)} total_models={len(new_entries)} conflicts={len(conflicts)}")
           PY
 
@@ -224,47 +198,74 @@ jobs:
           git config user.name "faigate-catalog-bot"
           git config user.email "catalog-bot@fusionaize.local"
           git commit -m "chore(catalog): refresh merged model catalog from foreign sources"
-          git push origin "$branch"
           echo "has_changes=true" >> "$GITHUB_OUTPUT"
 
-      - name: Open pull request with changed-model count and conflicts
+      - name: Open pull request through the Forgejo API
         if: ${{ steps.commit.outputs.has_changes == 'true' }}
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          SCRAPE_PR_TOKEN: ${{ secrets.SCRAPE_PR_TOKEN }}
+          API_URL: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}/pulls
+          EVENT_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          python3 - "$RUNNER_TEMP/scrape-summary.json" "$RUNNER_TEMP/pr-body.md" <<'PY'
+
+          if [ -z "${SCRAPE_PR_TOKEN:-}" ]; then
+            echo "The repository secret SCRAPE_PR_TOKEN is empty or missing: a token of a real user with pull-request write permission is required to open the scrape pull request (the automatic workflow token belongs to a synthetic user and is refused by the Forgejo API)." >&2
+            exit 1
+          fi
+
+          default_branch="${EVENT_DEFAULT_BRANCH:-main}"
+
+          # The scrape branch is pushed with the checkout credentials.
+          git push --force origin "$SCRAPE_BRANCH"
+
+          python3 - "$RUNNER_TEMP/scrape-summary.json" "$RUNNER_TEMP/pr-body.json" "$SCRAPE_BRANCH" "$default_branch" <<'PY'
           import json
           import sys
 
-          summary, out_path = json.load(open(sys.argv[1])), sys.argv[2]
-          lines = []
-          lines.append("## Changed models")
-          lines.append("")
-          lines.append(f"{summary['changed_count']} model(s) changed.")
-          lines.append("")
-          for key in summary["changed_models"]:
-              lines.append(f"- {key}")
-          lines.append("")
-          lines.append("## Conflicts")
-          lines.append("")
-          if not summary["conflicts"]:
+          summary = json.load(open(sys.argv[1]))
+          conflicts = summary["conflicts"]
+          lines = [
+              "Automated refresh of the merged model catalog from the foreign sources.",
+              "",
+              f"- changed models: {summary['changed_count']}",
+              f"- total models: {summary['total_models']}",
+              f"- conflicts: {len(conflicts)}",
+              "",
+              "## Conflicts",
+              "",
+          ]
+          if not conflicts:
               lines.append("No conflicts recorded.")
-          else:
-              lines.append(f"{len(summary['conflicts'])} conflict(s):")
-              lines.append("")
-              for c in summary["conflicts"]:
-                  lines.append(
-                      f"- `{c['provider_id']}/{c['model_id']}` field **{c['field']}**: "
-                      f"winner={c['winner_source']} ({c['winner_value']}) vs "
-                      f"loser={c['loser_source']} ({c['loser_value']})"
-                  )
-          open(out_path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+          for c in conflicts:
+              lines.append(
+                  f"- `{c['provider_id']}/{c['model_id']}` field **{c['field']}**: "
+                  f"winner={c['winner_source']} ({c['winner_value']}) vs "
+                  f"loser={c['loser_source']} ({c['loser_value']})"
+              )
+          body = {
+              "title": "catalog: refresh merged model catalog from foreign sources",
+              "head": sys.argv[3],
+              "base": sys.argv[4],
+              "body": "\n".join(lines),
+          }
+          json.dump(body, open(sys.argv[2], "w"))
           PY
 
-          gh pr create \
-            --base "${{ github.event.repository.default_branch }}" \
-            --head "$SCRAPE_BRANCH" \
-            --title "catalog: refresh merged model catalog from foreign sources" \
-            --body-file "$RUNNER_TEMP/pr-body.md"
+          # The token never appears on a command line: the Authorization header is
+          # built from the environment by the printf builtin and read by curl from
+          # stdin (--config -). Nothing is written to disk; do not enable `set -x`.
+          status="$(printf 'header = "Authorization: token %s"\n' "$SCRAPE_PR_TOKEN" | curl -sS --config - -o "$RUNNER_TEMP/pr-response.json" -w '%{http_code}' \
+            -X POST "$API_URL" \
+            -H "Content-Type: application/json" \
+            --data @"$RUNNER_TEMP/pr-body.json")"
+          if [ "${status}" = "409" ] || [ "${status}" = "422" ]; then
+            echo "A pull request for ${SCRAPE_BRANCH} already exists (HTTP ${status}); the branch push above has updated it."
+            exit 0
+          fi
+          if [ "${status}" -lt 200 ] || [ "${status}" -ge 300 ]; then
+            echo "Forgejo pull request API answered HTTP ${status}:" >&2
+            cat "$RUNNER_TEMP/pr-response.json" >&2
+            exit 1
+          fi
+          echo "pull request opened (HTTP ${status})"
