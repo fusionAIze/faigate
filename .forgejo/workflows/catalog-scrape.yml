@@ -32,10 +32,6 @@ on:
     - cron: "17 3 * * 1"
   workflow_dispatch: {}
 
-permissions:
-  contents: write
-  pull-requests: write
-
 env:
   LITELLM_REGISTRY_URL: "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
   OMNIROUTE_REPO_URL: "https://github.com/cheaper-inference/OmniRoute.git"
